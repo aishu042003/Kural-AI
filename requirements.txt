@@ -1,0 +1,8 @@
+fastapi
+uvicorn
+python-multipart
+pydantic
+sarvamai
+python-dotenv
+streamlit
+requests
