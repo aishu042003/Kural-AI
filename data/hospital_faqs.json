@@ -1,0 +1,139 @@
+[
+    {
+        "id": 1,
+        "category": "appointments",
+        "question": "மருத்துவமனையில் அப்பாயின்ட்மென்ட் எப்படி பதிவு செய்வது?",
+        "question_en": "How can I book a hospital appointment?",
+        "keywords": [
+            "appointment",
+            "book",
+            "booking",
+            "அப்பாயின்ட்மென்ட்",
+            "அப்பாயிண்ட்மென்ட்",
+            "புக்",
+            "முன்பதிவு",
+            "சந்திப்பு"
+        ],
+        "answer": "மருத்துவமனையின் அப்பாயின்ட்மென்ட் பதிவு மையத்திலோ அல்லது மருத்துவமனையின் அதிகாரப்பூர்வ ஆன்லைன் முன்பதிவு வசதி மூலமோ அப்பாயின்ட்மென்ட் பதிவு செய்யலாம்.",
+        "answer_en": "Patients can book appointments through the hospital appointment desk or the hospital's official online booking system."
+    },
+    {
+        "id": 2,
+        "category": "departments",
+        "question": "என்னென்ன மருத்துவப் பிரிவுகள் உள்ளன?",
+        "question_en": "What departments are available?",
+        "keywords": [
+            "department",
+            "specialty",
+            "பிரிவு",
+            "துறை",
+            "டிபார்ட்மெண்ட்",
+            "டிபார்ட்மென்ட்"
+        ],
+        "answer": "பொது மருத்துவம், இதயவியல், நரம்பியல், எலும்பியல், புற்றுநோயியல், கதிரியக்கவியல் போன்ற பிரிவுகளும் பிற சிறப்புப் பிரிவுகளும் மருத்துவமனையில் இருக்கலாம். உள்ள பிரிவுகளை மருத்துவமனையில் கேட்டு உறுதிப்படுத்திக்கொள்ளுங்கள்.",
+        "answer_en": "The hospital may provide departments such as General Medicine, Cardiology, Neurology, Orthopaedics, Oncology, Radiology and other specialties. Confirm the available departments with the hospital."
+    },
+    {
+        "id": 3,
+        "category": "timings",
+        "question": "மருத்துவமனையின் பார்வையாளர் நேரம் என்ன?",
+        "question_en": "What are the hospital visiting hours?",
+        "keywords": [
+            "timing",
+            "visiting hours",
+            "time",
+            "நேரம்",
+            "பார்வையாளர்",
+            "விசிட்டிங்",
+            "டைமிங்",
+            "திறந்திருக்கும்"
+        ],
+        "answer": "நோயாளிகளைப் பார்க்க அனுமதிக்கப்படும் தற்போதைய நேரத்தை அறிய மருத்துவமனை வரவேற்பு மையத்தைத் தொடர்புகொள்ளவும்.",
+        "answer_en": "Please contact the hospital reception to confirm current patient visiting hours."
+    },
+    {
+        "id": 4,
+        "category": "billing",
+        "question": "மருத்துவமனைக் கட்டணத்தை எப்படிச் செலுத்துவது?",
+        "question_en": "How can I pay my hospital bill?",
+        "keywords": [
+            "billing",
+            "bill",
+            "payment",
+            "pay",
+            "கட்டண",
+            "பணம்",
+            "பில்",
+            "செலுத்த"
+        ],
+        "answer": "ஏற்றுக்கொள்ளப்படும் கட்டண முறைகள் மற்றும் பில் தொடர்பான உதவிக்கு மருத்துவமனையின் பில்லிங் பிரிவைத் தொடர்புகொள்ளவும்.",
+        "answer_en": "Please contact the hospital billing department for accepted payment methods and billing assistance."
+    },
+    {
+        "id": 5,
+        "category": "emergency",
+        "question": "அவசர உதவியை எப்படிப் பெறுவது?",
+        "question_en": "How can I get emergency assistance?",
+        "keywords": [
+            "emergency",
+            "urgent",
+            "அவசரம்",
+            "அவசர சிகிச்சை",
+            "அவசர உதவி"
+        ],
+        "answer": "மருத்துவ அவசரநிலையில் உடனடியாக அவசர உதவிச் சேவையைத் தொடர்புகொள்ளவும் அல்லது அருகிலுள்ள அவசர சிகிச்சைப் பிரிவுக்குச் செல்லவும். AI பதிலுக்காகக் காத்திருக்க வேண்டாம்.",
+        "answer_en": "For a medical emergency, contact local emergency services or go to the nearest emergency department immediately. Do not wait for an AI response."
+    },
+    {
+        "id": 6,
+        "category": "reports",
+        "question": "எனது மருத்துவ அறிக்கைகளை எப்படிப் பெறுவது?",
+        "question_en": "How can I collect my medical reports?",
+        "keywords": [
+            "report",
+            "medical report",
+            "test result",
+            "அறிக்கை",
+            "ரிப்போர்ட்",
+            "பரிசோதனை முடிவு"
+        ],
+        "answer": "அறிக்கைகளைப் பெறும் நடைமுறையை அறிய மருத்துவமனையின் மருத்துவப் பதிவுகள் பிரிவையோ அல்லது பரிசோதனைப் பிரிவையோ தொடர்புகொள்ளவும்.",
+        "answer_en": "Please contact the hospital medical records or diagnostic department for report collection procedures."
+    },
+    {
+        "id": 7,
+        "category": "insurance",
+        "question": "மருத்துவமனையில் மருத்துவக் காப்பீடு ஏற்கப்படுமா?",
+        "question_en": "Does the hospital accept health insurance?",
+        "keywords": [
+            "insurance",
+            "health insurance",
+            "cashless",
+            "காப்பீடு",
+            "காப்பீட்",
+            "இன்சூரன்ஸ்"
+        ],
+        "answer": "ஏற்கப்படும் காப்பீட்டு நிறுவனங்கள் மற்றும் பணமில்லா சிகிச்சை நடைமுறைகளை உறுதிப்படுத்த மருத்துவமனையின் காப்பீட்டு அல்லது பில்லிங் பிரிவைத் தொடர்புகொள்ளவும்.",
+        "answer_en": "Please contact the hospital insurance or billing desk to confirm accepted insurance providers and cashless treatment procedures."
+    },
+    {
+        "id": 8,
+        "category": "contact",
+        "question": "மருத்துவமனையை எப்படித் தொடர்புகொள்வது?",
+        "question_en": "How can I contact the hospital?",
+        "keywords": [
+            "contact",
+            "phone",
+            "telephone",
+            "hospital number",
+            "தொடர்பு",
+            "தொடர்புகொள்",
+            "தொலைபேசி",
+            "போன்",
+            "எண்",
+            "பேச"
+        ],
+        "answer": "மருத்துவமனை அதிகாரப்பூர்வமாக வெளியிட்டுள்ள தொலைபேசி எண்ணைப் பயன்படுத்தவும் அல்லது வரவேற்பு மையத்தைத் தொடர்புகொள்ளவும்.",
+        "answer_en": "Please use the hospital's officially published telephone number or contact its reception desk."
+    }
+]
