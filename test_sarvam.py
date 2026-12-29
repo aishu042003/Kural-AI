@@ -1,22 +1,29 @@
 
+import os
+from dotenv import load_dotenv
 from sarvamai import SarvamAI
-from config import SARVAM_API_KEY
 
-client = SarvamAI(
-    api_subscription_key=SARVAM_API_KEY
-)
+load_dotenv()
+
+api_key = os.getenv("SARVAM_API_KEY")
+
+if not api_key:
+    raise ValueError("SARVAM_API_KEY is missing!")
+
+client = SarvamAI(api_subscription_key=api_key)
 
 try:
-    response = client.speech_to_text.transcribe(
-        file=open("test_audio.wav", "rb"),
-        model="saaras:v4",
-        mode="transcribe",
-        language_code="ta-IN"
+    response = client.text.translate(
+        input="Hello, welcome to Kural AI!",
+        source_language_code="en-IN",
+        target_language_code="ta-IN",
+        model="mayura:v1"
     )
 
-    print("\n--- KURAL AI: TAMIL TRANSCRIPTION ---")
-    print("Detected language:", response.language_code)
-    print("Transcript:", response.transcript)
+    print("Sarvam API connection successful!")
+    print("Tamil Translation:")
+    print(response)
 
-except Exception as error:
-    print("SARVAM API ERROR:", error)
+except Exception as e:
+    print("API request failed:")
+    print(e)

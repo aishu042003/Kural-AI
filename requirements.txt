@@ -1,4 +1,4 @@
-fastapi
+﻿fastapi
 uvicorn
 python-multipart
 pydantic
@@ -6,3 +6,6 @@ sarvamai
 python-dotenv
 streamlit
 requests
+chromadb
+rank-bm25
+sentence-transformers
