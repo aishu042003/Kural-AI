@@ -1,10 +1,12 @@
-
+﻿
 """Kural AI: Tamil and English hospital voice support agent."""
 
 import base64
+import binascii
 import logging
 import re
 import uuid
+
 from enum import Enum
 from pathlib import Path
 from typing import Any
@@ -18,7 +20,7 @@ from fastapi import (
     UploadFile,
     status,
 )
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sarvamai import AsyncSarvamAI
 from sarvamai.core.api_error import ApiError
 
@@ -31,31 +33,42 @@ from escalation_engine import (
     detect_unresolved_message,
     should_escalate,
     create_staff_summary,
+    save_escalation_case,
     get_escalation_message,
 )
+
+
+# ---------------------------------------------------------------
+# LOGGING
+# ---------------------------------------------------------------
 
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
+    force=True,
 )
+
 logger = logging.getLogger("kural_ai")
 
 
-# ----------------------------------------------------------------
+# ---------------------------------------------------------------
 # SETTINGS
-# ----------------------------------------------------------------
+# ---------------------------------------------------------------
 
 APP_NAME = "Kural AI"
-APP_VERSION = "2.4.0"
+APP_VERSION = "2.5.4"
 
 STT_MODEL = "saaras:v4"
-STT_MODE = "transcribe"
+STT_MODE = "codemix"
 STT_LANGUAGE = "unknown"
 
 TTS_MODEL = "bulbul:v3"
-TTS_SPEAKER = "priya"
+TTS_TAMIL_SPEAKER = "gokul"
+TTS_ENGLISH_SPEAKER = "shubh"
+TTS_CODEC = "wav"
 
 MAX_AUDIO_BYTES = 10 * 1024 * 1024
+MAX_TTS_TEXT_LENGTH = 2500
 
 AUDIO_CONTENT_TYPES = {
     ".wav": "audio/wav",
@@ -67,20 +80,19 @@ RELEVANCE_THRESHOLD = 0.45
 CONFIDENCE_THRESHOLD = 0.50
 MAX_UNRESOLVED_TURNS = 2
 
-# Temporary session storage.
-# This is reset whenever the backend restarts.
 SESSION_STATES: dict[str, dict[str, Any]] = {}
 
 
-# ----------------------------------------------------------------
+# ---------------------------------------------------------------
 # REPLIES
-# ----------------------------------------------------------------
+# ---------------------------------------------------------------
 
 EMERGENCY_REPLIES = {
     "ta": (
-        "இது அவசரநிலையாக இருந்தால், உடனடியாக இந்தியாவில் 108 ஆம்புலன்ஸ் "
-        "சேவையை அழைக்கவும் அல்லது அருகிலுள்ள மருத்துவமனையின் அவசர சிகிச்சைப் "
-        "பிரிவுக்குச் செல்லவும். AI பதிலுக்காகக் காத்திருக்க வேண்டாம்."
+        "இது அவசரநிலையாக இருந்தால், இந்தியாவில் உடனடியாக "
+        "108 ஆம்புலன்ஸ் சேவையை அழைக்கவும் அல்லது அருகிலுள்ள "
+        "மருத்துவமனையின் அவசர சிகிச்சைப் பிரிவுக்குச் செல்லவும். "
+        "AI பதிலுக்காகக் காத்திருக்க வேண்டாம்."
     ),
     "en": (
         "If this is an emergency, call 108 immediately in India or visit the "
@@ -90,9 +102,9 @@ EMERGENCY_REPLIES = {
 
 FALLBACK_REPLIES = {
     "ta": (
-        "மன்னிக்கவும். உங்கள் கேள்விக்கான தகவல் எங்கள் மருத்துவமனை தகவல் "
-        "தொகுப்பில் இல்லை. தயவுசெய்து மருத்துவமனை வரவேற்பு மையத்தைத் "
-        "தொடர்புகொள்ளவும்."
+        "மன்னிக்கவும். உங்கள் கேள்விக்கான தகவல் எங்கள் மருத்துவமனை "
+        "தகவல் தொகுப்பில் இல்லை. தயவுசெய்து மருத்துவமனை வரவேற்பு "
+        "மையத்தைத் தொடர்புகொள்ளவும்."
     ),
     "en": (
         "Sorry, that information is not available in our hospital records. "
@@ -101,22 +113,22 @@ FALLBACK_REPLIES = {
 }
 
 NO_SPEECH_REPLY = (
-    "உங்கள் குரல் தெளிவாகக் கேட்கவில்லை. மீண்டும் பேசவும். "
-    "அவசரநிலை என்றால் உடனே 108 ஐ அழைக்கவும்.\n\n"
+    "உங்கள் குரலைத் தெளிவாகக் கேட்கவில்லை. மீண்டும் பேசவும். "
+    "அவசரநிலை என்றால் உடனடியாக 108 ஐ அழைக்கவும்.\n\n"
     "We could not hear you clearly. Please speak again. "
     "In an emergency, call 108 immediately."
 )
 
 
-# ----------------------------------------------------------------
-# LANGUAGE DETECTION
-# ----------------------------------------------------------------
+# ---------------------------------------------------------------
+# LANGUAGE AND EMERGENCY DETECTION
+# ---------------------------------------------------------------
 
 TAMIL_SCRIPT = re.compile(r"[\u0B80-\u0BFF]")
 
 ENGLISH_REQUEST = re.compile(
     r"\b(in english(?![- ]speaking)|english please)\b"
-    r"|ஆங்கிலத்தில்|இங்கிலீஷ்ல|இங்கிலிஷ்ல|இங்கிலீஷில்",
+    r"|ஆங்கிலத்தில்|இங்கிலீஷ்ல|இங்கிலிஷ்ல",
     re.IGNORECASE,
 )
 
@@ -125,14 +137,14 @@ EMERGENCY_WORDS = re.compile(
     r"not breathing|can(?:no|')t breathe|difficulty breathing|"
     r"(?:heavy|severe) bleeding|bleeding heavily|accident|poison\w*|"
     r"seizure|suicid\w*)\b"
-    r"|அவசர|ஆம்புலன்ஸ்|நெஞ்சு ?வலி|மூச்சு ?விட ?முடிய|மூச்சுத் ?திணற|"
-    r"மயக்கம்|இரத்தப்போக்கு|ரத்தப்போக்கு|மாரடைப்பு|விபத்து|விஷம்|வலிப்பு|தற்கொலை",
+    r"|அவசர|ஆம்புலன்ஸ்|நெஞ்சு வலி|மூச்சு விட முடிய|மூச்சுத்திணறல்|"
+    r"மயக்கம்|இரத்தப்போக்கு|ரத்தப்போக்கு|மாரடைப்பு|விபத்து|விஷம்|"
+    r"வலிப்பு|தற்கொலை",
     re.IGNORECASE,
 )
 
 
 def reply_language(transcript: str, detected: str | None) -> str:
-    """Choose Tamil or English for the response."""
 
     if ENGLISH_REQUEST.search(transcript):
         return "en"
@@ -144,7 +156,6 @@ def reply_language(transcript: str, detected: str | None) -> str:
 
 
 def safe_float(value: Any, default: float = 0.0) -> float:
-    """Convert a value to float safely."""
 
     try:
         return float(value)
@@ -152,9 +163,9 @@ def safe_float(value: Any, default: float = 0.0) -> float:
         return default
 
 
-# ----------------------------------------------------------------
+# ---------------------------------------------------------------
 # RESPONSE SCHEMAS
-# ----------------------------------------------------------------
+# ---------------------------------------------------------------
 
 class ResponseSource(str, Enum):
     EMERGENCY = "emergency_priority"
@@ -166,33 +177,31 @@ class ResponseSource(str, Enum):
 
 class TranscriptionResponse(BaseModel):
     status: str = "success"
-
     session_id: str | None = None
-
     language: str | None = None
     reply_language: str | None = None
-
     transcript: str
-
     intent: str | None = None
     confidence: Any = None
-
     matched_category: str | None = None
     matched_question: str | None = None
     relevance_score: float = 0
-
     response_source: ResponseSource
     reply: str
-
     escalation_required: bool = False
     escalation_status: str = "not_required"
-    escalation_reasons: list[str] = []
+    escalation_reasons: list[str] = Field(default_factory=list)
     staff_handoff: dict[str, Any] | None = None
 
 
-# ----------------------------------------------------------------
+class SpeakRequest(BaseModel):
+    text: str
+    language: str = "ta"
+
+
+# ---------------------------------------------------------------
 # APPLICATION
-# ----------------------------------------------------------------
+# ---------------------------------------------------------------
 
 app = FastAPI(
     title=f"{APP_NAME} - Tamil Hospital Voice Support Agent",
@@ -206,12 +215,11 @@ client = AsyncSarvamAI(
 )
 
 
-# ----------------------------------------------------------------
+# ---------------------------------------------------------------
 # AUDIO SERVICES
-# ----------------------------------------------------------------
+# ---------------------------------------------------------------
 
 async def read_audio(file: UploadFile) -> tuple[str, bytes, str]:
-    """Validate audio and return filename, data and content type."""
 
     filename = file.filename or ""
 
@@ -245,7 +253,6 @@ async def read_audio(file: UploadFile) -> tuple[str, bytes, str]:
 async def transcribe(
     audio: tuple[str, bytes, str],
 ) -> tuple[str, str | None]:
-    """Transcribe Tamil or English speech using Sarvam AI."""
 
     try:
         result = await client.speech_to_text.transcribe(
@@ -256,12 +263,12 @@ async def transcribe(
         )
 
     except ApiError as error:
-        logger.error(
-            "Sarvam API error (status=%s)",
-            error.status_code,
+        logger.exception(
+            "Sarvam STT API error: status=%s",
+            getattr(error, "status_code", "unknown"),
         )
 
-        if error.status_code == 429:
+        if getattr(error, "status_code", None) == 429:
             raise HTTPException(
                 503,
                 "Speech service is busy. Please try again shortly.",
@@ -274,6 +281,7 @@ async def transcribe(
 
     except Exception as error:
         logger.exception("Could not reach speech service")
+        print("SARVAM STT ERROR:", repr(error), flush=True)
 
         raise HTTPException(
             502,
@@ -286,9 +294,9 @@ async def transcribe(
     )
 
 
-# ----------------------------------------------------------------
+# ---------------------------------------------------------------
 # CONVERSATION ESCALATION
-# ----------------------------------------------------------------
+# ---------------------------------------------------------------
 
 def process_escalation(
     transcript: str,
@@ -299,7 +307,6 @@ def process_escalation(
     matched_category: str | None,
     language: str,
 ) -> dict[str, Any]:
-    """Evaluate escalation and prepare a staff handoff."""
 
     state = SESSION_STATES.setdefault(
         session_id,
@@ -309,15 +316,11 @@ def process_escalation(
         },
     )
 
-    # Keep a short conversation history for the staff handoff.
-    state["conversation_history"].append(
-        {
-            "patient_message": transcript,
-            "intent": intent_name,
-        }
-    )
+    state["conversation_history"].append({
+        "patient_message": transcript,
+        "intent": intent_name,
+    })
 
-    # Count unanswered or explicitly unresolved questions.
     if (
         detect_unresolved_message(transcript)
         or relevance_score < RELEVANCE_THRESHOLD
@@ -336,7 +339,6 @@ def process_escalation(
         max_unresolved_turns=MAX_UNRESOLVED_TURNS,
     )
 
-    # Explicitly requesting a person is always an escalation.
     if detect_human_request(transcript):
         decision["should_escalate"] = True
 
@@ -346,6 +348,7 @@ def process_escalation(
     handoff = None
 
     if decision["should_escalate"]:
+
         state["escalation_status"] = "pending"
 
         handoff = create_staff_summary(
@@ -356,8 +359,28 @@ def process_escalation(
             escalation_reasons=decision["reasons"],
         )
 
-        logger.info(
-            "Human escalation created for session %s",
+        if not state.get("case_id"):
+
+            saved_case = save_escalation_case(
+                transcript=transcript,
+                intent=intent_name,
+                matched_category=matched_category,
+                conversation_history=state["conversation_history"],
+                escalation_reasons=decision["reasons"],
+            )
+
+            state["case_id"] = saved_case["case_id"]
+            state["escalation_log_saved"] = saved_case["saved"]
+
+        handoff["case_id"] = state.get("case_id")
+        handoff["log_saved"] = state.get(
+            "escalation_log_saved",
+            False,
+        )
+
+        logger.warning(
+            "Human escalation case %s created for session %s",
+            state.get("case_id"),
             session_id,
         )
 
@@ -372,16 +395,69 @@ def process_escalation(
     }
 
 
-# ----------------------------------------------------------------
+# ---------------------------------------------------------------
+# EMERGENCY ESCALATION
+# ---------------------------------------------------------------
+
+def process_emergency_escalation(
+    transcript: str,
+    session_id: str,
+    language: str,
+) -> dict[str, Any]:
+
+    state = SESSION_STATES.setdefault(
+        session_id,
+        {
+            "unresolved_turns": 0,
+            "conversation_history": [],
+        },
+    )
+
+    state["escalation_status"] = "pending"
+
+    if not state.get("emergency_case_id"):
+
+        saved_case = save_escalation_case(
+            transcript=transcript,
+            intent="emergency",
+            escalation_reasons=["emergency_detected"],
+        )
+
+        state["emergency_case_id"] = saved_case["case_id"]
+        state["emergency_log_saved"] = saved_case["saved"]
+
+    handoff = create_staff_summary(
+        transcript=transcript,
+        intent="emergency",
+        escalation_reasons=["emergency_detected"],
+    )
+
+    handoff["case_id"] = state["emergency_case_id"]
+    handoff["log_saved"] = state["emergency_log_saved"]
+
+    logger.critical(
+        "EMERGENCY CASE %s - session %s",
+        state["emergency_case_id"],
+        session_id,
+    )
+
+    return {
+        "escalation_required": True,
+        "escalation_status": "pending",
+        "escalation_reasons": ["emergency_detected"],
+        "staff_handoff": handoff,
+    }
+
+
+# ---------------------------------------------------------------
 # MAIN RESPONSE BUILDER
-# ----------------------------------------------------------------
+# ---------------------------------------------------------------
 
 def build_response(
     transcript: str,
     language: str | None,
     session_id: str | None = None,
 ) -> TranscriptionResponse:
-    """Process speech with emergency priority, FAQ and escalation."""
 
     current_session = session_id or str(uuid.uuid4())
 
@@ -391,7 +467,6 @@ def build_response(
         "session_id": current_session,
     }
 
-    # No speech
     if not transcript:
         return TranscriptionResponse(
             **base,
@@ -402,21 +477,33 @@ def build_response(
     lang = reply_language(transcript, language)
     base["reply_language"] = lang
 
-    # ------------------------------------------------------------
-    # EMERGENCY PRIORITY: ALWAYS FIRST
-    # ------------------------------------------------------------
-
+    # Emergency keyword priority
     if EMERGENCY_WORDS.search(transcript):
+
+        logger.warning(
+            "Emergency keyword detected in session %s",
+            current_session,
+        )
+
+        emergency = process_emergency_escalation(
+            transcript=transcript,
+            session_id=current_session,
+            language=lang,
+        )
+
         return TranscriptionResponse(
             **base,
             intent="emergency",
+            confidence=1.0,
             response_source=ResponseSource.EMERGENCY,
             reply=EMERGENCY_REPLIES[lang],
+            **emergency,
         )
 
     intent_result = detect_intent(transcript)
 
     intent_name = intent_result.get("intent", "unknown")
+
     confidence = safe_float(
         intent_result.get("confidence"),
         default=1.0,
@@ -427,18 +514,30 @@ def build_response(
         confidence=confidence,
     )
 
+    # Emergency intent priority
     if intent_name == "emergency":
+
+        logger.warning(
+            "Emergency intent detected in session %s",
+            current_session,
+        )
+
+        emergency = process_emergency_escalation(
+            transcript=transcript,
+            session_id=current_session,
+            language=lang,
+        )
+
         return TranscriptionResponse(
             **base,
             response_source=ResponseSource.EMERGENCY,
             reply=EMERGENCY_REPLIES[lang],
+            **emergency,
         )
 
-    # ------------------------------------------------------------
-    # HUMAN REQUEST: BEFORE FAQ SEARCH
-    # ------------------------------------------------------------
-
+    # Patient requests human assistance
     if detect_human_request(transcript):
+
         escalation = process_escalation(
             transcript=transcript,
             session_id=current_session,
@@ -456,10 +555,7 @@ def build_response(
             **escalation,
         )
 
-    # ------------------------------------------------------------
-    # KNOWLEDGE BASE SEARCH
-    # ------------------------------------------------------------
-
+    # Knowledge base lookup
     faq = search_knowledge_base(transcript)
 
     relevance_score = safe_float(
@@ -477,10 +573,6 @@ def build_response(
             "answer" if lang == "ta" else "answer_en"
         )
 
-    # ------------------------------------------------------------
-    # ESCALATION EVALUATION
-    # ------------------------------------------------------------
-
     escalation = process_escalation(
         transcript=transcript,
         session_id=current_session,
@@ -491,8 +583,8 @@ def build_response(
         language=lang,
     )
 
-    # If a human handoff is needed, return the escalation message.
     if escalation["escalation_required"]:
+
         return TranscriptionResponse(
             **base,
             matched_category=matched_category,
@@ -503,11 +595,8 @@ def build_response(
             **escalation,
         )
 
-    # ------------------------------------------------------------
-    # FAQ ANSWER
-    # ------------------------------------------------------------
-
     if not answer:
+
         return TranscriptionResponse(
             **base,
             matched_category=matched_category,
@@ -528,12 +617,13 @@ def build_response(
     )
 
 
-# ----------------------------------------------------------------
+# ---------------------------------------------------------------
 # GENERAL ROUTES
-# ----------------------------------------------------------------
+# ---------------------------------------------------------------
 
 @app.get("/", tags=["General"])
 def home() -> dict[str, str]:
+
     return {
         "message": f"Welcome to {APP_NAME}!",
         "status": "Tamil Hospital Voice Support Agent is running",
@@ -542,6 +632,7 @@ def home() -> dict[str, str]:
 
 @app.get("/health", tags=["General"])
 def health() -> dict[str, str]:
+
     return {
         "status": "healthy",
         "application": APP_NAME,
@@ -549,9 +640,9 @@ def health() -> dict[str, str]:
     }
 
 
-# ----------------------------------------------------------------
+# ---------------------------------------------------------------
 # TRANSCRIPTION ROUTE
-# ----------------------------------------------------------------
+# ---------------------------------------------------------------
 
 @app.post(
     "/transcribe",
@@ -562,7 +653,6 @@ async def transcribe_audio(
     file: UploadFile = File(...),
     session_id: str | None = Form(default=None),
 ) -> TranscriptionResponse:
-    """Transcribe audio and return a grounded hospital response."""
 
     try:
         audio = await read_audio(file)
@@ -590,40 +680,131 @@ async def transcribe_audio(
         await file.close()
 
 
-# ----------------------------------------------------------------
+# ---------------------------------------------------------------
 # TEXT TO SPEECH
-# ----------------------------------------------------------------
-
-class SpeakRequest(BaseModel):
-    text: str
-    language: str = "ta"
-
+# ---------------------------------------------------------------
 
 @app.post("/speak", tags=["Voice"])
 async def speak(request: SpeakRequest) -> Response:
-    """Convert a Tamil or English answer into speech."""
 
-    try:
-        result = await client.text_to_speech.convert(
-            text=request.text[:2500],
-            target_language_code=(
-                "en-IN" if request.language == "en" else "ta-IN"
-            ),
-            model=TTS_MODEL,
-            speaker=TTS_SPEAKER,
+    text = request.text.strip()
+    language = request.language.lower().strip()
+
+    if not text:
+        raise HTTPException(
+            status_code=400,
+            detail="Text cannot be empty.",
         )
 
-        audio = base64.b64decode(result.audios[0])
+    if language not in {"ta", "en"}:
+        raise HTTPException(
+            status_code=400,
+            detail="Language must be 'ta' or 'en'.",
+        )
+
+    speaker = (
+        TTS_ENGLISH_SPEAKER
+        if language == "en"
+        else TTS_TAMIL_SPEAKER
+    )
+
+    language_code = "en-IN" if language == "en" else "ta-IN"
+
+    try:
+        logger.info(
+            "TTS request: language=%s speaker=%s characters=%s",
+            language,
+            speaker,
+            len(text),
+        )
+
+        result = await client.text_to_speech.convert(
+            text=text[:MAX_TTS_TEXT_LENGTH],
+            language_code=language_code,
+            model=TTS_MODEL,
+            speaker=speaker,
+            output_audio_codec=TTS_CODEC,
+        )
+
+        if not result.audios:
+            raise ValueError(
+                "Sarvam returned an empty audio list."
+            )
+
+        audio = base64.b64decode(
+            result.audios[0],
+            validate=True,
+        )
+
+        if not audio:
+            raise ValueError(
+                "Decoded audio is empty."
+            )
+
+        logger.info(
+            "TTS successful: generated %s audio bytes",
+            len(audio),
+        )
+
+        return Response(
+            content=audio,
+            media_type="audio/wav",
+            headers={
+                "Content-Disposition":
+                    'inline; filename="kural_reply.wav"'
+            },
+        )
+
+    except ApiError as error:
+
+        print(
+            "SARVAM TTS API ERROR:",
+            repr(error),
+            flush=True,
+        )
+
+        logger.exception(
+            "Sarvam TTS API error: status=%s",
+            getattr(error, "status_code", "unknown"),
+        )
+
+        if getattr(error, "status_code", None) == 429:
+            raise HTTPException(
+                503,
+                "Voice service is busy. Please try again shortly.",
+            ) from error
+
+        raise HTTPException(
+            502,
+            "Sarvam voice generation request failed.",
+        ) from error
+
+    except (ValueError, IndexError, binascii.Error) as error:
+
+        print(
+            "SARVAM TTS AUDIO ERROR:",
+            repr(error),
+            flush=True,
+        )
+
+        logger.exception("Invalid TTS response")
+
+        raise HTTPException(
+            502,
+            "Voice service returned invalid audio.",
+        ) from error
 
     except Exception as error:
+
+        print(
+            "SARVAM TTS ERROR:",
+            repr(error),
+            flush=True,
+        )
+
         logger.exception("Text to speech failed")
 
         raise HTTPException(
             502,
             "Voice reply is unavailable.",
         ) from error
-
-    return Response(
-        content=audio,
-        media_type="audio/wav",
-    )

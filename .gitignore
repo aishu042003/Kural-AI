@@ -16,3 +16,9 @@ chroma_db/
 *.wav
 *.mp3
 *.m4a
+
+# Private credentials and virtual environment
+.env
+.venv/
+__pycache__/
+*.py[cod]

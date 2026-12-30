@@ -1,0 +1,41 @@
+{
+    "hospital": {
+        "name": "YOUR HOSPITAL NAME",
+        "city": "Chennai",
+        "address": "ADD VERIFIED HOSPITAL ADDRESS",
+        "phone": "ADD VERIFIED HOSPITAL PHONE"
+    },
+    "faqs": [
+        {
+            "id": "FAQ001",
+            "category": "general",
+            "question": "What are the hospital timings?",
+            "answer": "Please contact the hospital reception for verified hospital timings."
+        },
+        {
+            "id": "FAQ002",
+            "category": "appointments",
+            "question": "How can I book an appointment?",
+            "answer": "Please provide your name, contact number and preferred department to request an appointment."
+        },
+        {
+            "id": "FAQ003",
+            "category": "departments",
+            "question": "What departments are available?",
+            "answer": "Please contact hospital reception for the available departments."
+        },
+        {
+            "id": "FAQ004",
+            "category": "emergency",
+            "question": "What should I do in an emergency?",
+            "answer": "Please contact the hospital emergency department immediately or call 112 in India."
+        },
+        {
+            "id": "FAQ005",
+            "category": "billing",
+            "question": "Where can I pay my hospital bill?",
+            "answer": "Please visit the hospital billing counter for assistance."
+        }
+    ],
+    "hospital_name": "Demo Hospital"
+}

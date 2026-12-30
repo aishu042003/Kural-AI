@@ -1,103 +1,160 @@
-"""Hybrid RAG retrieval: BM25 + bge-m3 (Chroma), rank fusion, then reranking."""
+
+"""KURAL AI - Lightweight Tamil and English hospital FAQ search."""
+
 import json
 import re
-from functools import lru_cache
 from pathlib import Path
 
-import chromadb
 from rank_bm25 import BM25Okapi
-from sentence_transformers import CrossEncoder, SentenceTransformer
 
 FAQ_FILE = Path(__file__).parent / "data" / "hospital_faqs.json"
-EMBED_MODEL = "BAAI/bge-m3"
-RERANK_MODEL = "BAAI/bge-reranker-v2-m3"
-MIN_RERANK_SCORE = 0.3  # tune with your test questions
+
 RRF_K = 60
+MIN_RELEVANCE_SCORE = 0.05
+
+_FAQ_DATA = None
+_BM25 = None
+_PASSAGES = None
+_LAST_MODIFIED = None
 
 
 def tokenize(text: str) -> list[str]:
-    # \w would break Tamil vowel signs apart, so split on punctuation instead
-    return [w for w in re.split(r"[\s.,?!;:()\"'/\-]+", text.lower()) if len(w) > 1]
+    """Tokenize English, Tamil and Tanglish without splitting Tamil letters."""
+    text = str(text or "").lower()
+    return [
+        word for word in re.split(r"[\s.,?!;:()\"'/\-]+", text)
+        if len(word) > 1
+    ]
 
 
-@lru_cache(maxsize=1)
-def load_models():
-    return SentenceTransformer(EMBED_MODEL), CrossEncoder(RERANK_MODEL)
+def load_faqs():
+    """Load FAQs and rebuild the keyword index when the file changes."""
+    global _FAQ_DATA, _BM25, _PASSAGES, _LAST_MODIFIED
 
+    if not FAQ_FILE.exists():
+        raise FileNotFoundError(f"FAQ file not found: {FAQ_FILE}")
 
-@lru_cache(maxsize=1)
-def build_index(modified: float):
-    """Rebuilt automatically whenever the FAQ file changes."""
-    faqs = json.loads(FAQ_FILE.read_text(encoding="utf-8"))
-    embedder, _ = load_models()
+    modified = FAQ_FILE.stat().st_mtime
 
-    words = [tokenize(" ".join([f["question"], f.get("question_en", ""), *f.get("keywords", [])]))
-             for f in faqs]
+    if _FAQ_DATA is not None and modified == _LAST_MODIFIED:
+        return _FAQ_DATA, _BM25, _PASSAGES
 
-    # One Tamil and one English passage for each FAQ
-    passages, owners = [], []
-    for number, f in enumerate(faqs):
-        for q, a in (("question", "answer"), ("question_en", "answer_en")):
-            if f.get(q) and f.get(a):
-                passages.append(f"{f[q]} {f[a]}")
-                owners.append(number)
+    with FAQ_FILE.open("r", encoding="utf-8") as file:
+        faqs = json.load(file)
 
-    client = chromadb.EphemeralClient()
-    client.get_or_create_collection("faqs")
-    client.delete_collection("faqs")
-    collection = client.create_collection("faqs", metadata={"hnsw:space": "cosine"})
-    collection.add(ids=[str(i) for i in range(len(passages))],
-                   embeddings=embedder.encode(passages, normalize_embeddings=True).tolist())
+    if not isinstance(faqs, list):
+        raise ValueError("FAQ database must contain a JSON list.")
 
-    return faqs, words, BM25Okapi(words), passages, owners, collection
+    passages = []
+    owners = []
+
+    for number, faq in enumerate(faqs):
+        if not isinstance(faq, dict):
+            continue
+
+        fields = [
+            faq.get("question", ""),
+            faq.get("question_en", ""),
+            faq.get("answer", ""),
+            faq.get("answer_en", ""),
+        ]
+
+        keywords = faq.get("keywords", [])
+        if isinstance(keywords, list):
+            fields.extend(keywords)
+
+        passage = " ".join(str(value) for value in fields if value)
+
+        passages.append(tokenize(passage))
+        owners.append(number)
+
+    if not passages:
+        raise ValueError("No searchable FAQ content found.")
+
+    _FAQ_DATA = faqs
+    _BM25 = BM25Okapi(passages)
+    _PASSAGES = owners
+    _LAST_MODIFIED = modified
+
+    return _FAQ_DATA, _BM25, _PASSAGES
 
 
 def search_knowledge_base(customer_question: str):
-    query = customer_question.strip()
+    """Search hospital FAQs using lightweight multilingual keyword matching."""
+
+    query = str(customer_question or "").strip()
+
     if not query:
         return None
 
-    faqs, words, bm25, passages, owners, collection = build_index(FAQ_FILE.stat().st_mtime)
-    embedder, reranker = load_models()
+    faqs, bm25, owners = load_faqs()
 
-    # Keyword ranking (only FAQs that share a word with the question)
     tokens = tokenize(query)
-    scores = bm25.get_scores(tokens)
-    keyword_rank = sorted((i for i in range(len(faqs)) if set(tokens) & set(words[i])),
-                          key=lambda i: scores[i], reverse=True)
 
-    # Meaning ranking
-    hits = collection.query(
-        query_embeddings=embedder.encode([query], normalize_embeddings=True).tolist(),
-        n_results=min(20, len(passages)))
-    meaning_rank = list(dict.fromkeys(owners[int(i)] for i in hits["ids"][0]))
-
-    # Reciprocal Rank Fusion
-    fused = {}
-    for ranking in (keyword_rank, meaning_rank):
-        for position, number in enumerate(ranking, 1):
-            fused[number] = fused.get(number, 0) + 1 / (RRF_K + position)
-    candidates = sorted(fused, key=fused.get, reverse=True)[:4]
-
-    pairs = [(number, passages[i]) for number in candidates
-             for i, owner in enumerate(owners) if owner == number]
-    if not pairs:
+    if not tokens:
         return None
-    ratings = reranker.predict([(query, text) for _, text in pairs])
-    score, number = max((float(r), n) for r, (n, _) in zip(ratings, pairs))
 
-    if score < MIN_RERANK_SCORE:
-        return None  # app.py gives the "not available" reply
+    scores = bm25.get_scores(tokens)
 
-    faq = faqs[number]
-    return {"category": faq["category"], "question": faq["question"],
-            "answer": faq["answer"], "answer_en": faq.get("answer_en"),
-            "source_id": faq.get("id"), "relevance_score": round(score, 3)}
+    if not len(scores):
+        return None
+
+    ranked = sorted(
+        range(len(scores)),
+        key=lambda index: scores[index],
+        reverse=True,
+    )
+
+    best_score = float(scores[ranked[0]])
+
+    if best_score <= 0:
+        return None
+
+    # Normalize the score for consistent threshold handling.
+    max_score = max(float(score) for score in scores)
+
+    if max_score <= 0:
+        return None
+
+    relevance = best_score / (best_score + 2.0)
+
+    if relevance < MIN_RELEVANCE_SCORE:
+        return None
+
+    faq_number = owners[ranked[0]]
+    faq = faqs[faq_number]
+
+    return {
+        "category": faq.get("category"),
+        "question": faq.get("question"),
+        "answer": faq.get("answer"),
+        "answer_en": faq.get("answer_en"),
+        "source_id": faq.get("id"),
+        "relevance_score": round(relevance, 3),
+    }
 
 
 if __name__ == "__main__":
-    # Downloads the models and lets you check scores before starting the server
-    for question in ["How can I settle my charges?", "என் ரத்தப் பரிசோதனை முடிவுகள் எங்கே கிடைக்கும்?",
-                     "What is the weather today?"]:
-        found = search_knowledge_base(question)
-        print(question, "->", (found["category"], found["relevance_score"]) if found else None)
+    print("KURAL AI - Lightweight FAQ Search Test")
+
+    test_questions = [
+        "How can I book an appointment?",
+        "என்னென்ன மருத்துவப் பிரிவுகள் உள்ளன?",
+        "How do I pay hospital charges?",
+        "Enakku doctor appointment venum",
+        "How can I get my medical reports?",
+        "அவசர உதவி வேண்டும்",
+    ]
+
+    for question in test_questions:
+        result = search_knowledge_base(question)
+
+        if result:
+            print(
+                f"\nQuestion: {question}\n"
+                f"Category: {result['category']}\n"
+                f"Relevance: {result['relevance_score']}\n"
+                f"Answer: {result['answer']}"
+            )
+        else:
+            print(f"\nQuestion: {question}\nNo matching FAQ found.")

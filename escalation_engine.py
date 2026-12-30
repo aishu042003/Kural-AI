@@ -1,106 +1,152 @@
 
-"""
-Kural AI - Human Support Escalation Engine
+"""KURAL AI - Hospital escalation and case logging engine."""
 
-Handles:
-- Patient requests for human assistance
-- Repeated unresolved questions
-- Low-confidence knowledge-base results
-- Conversation summaries for hospital staff
-
-Emergency requests must always be handled separately
-by the emergency-priority logic in app.py.
-"""
-
+import json
+import logging
 import re
+import uuid
+
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 
-# Patient phrases indicating a request for human support.
+# ---------------------------------------------------------------
+# SETTINGS
+# ---------------------------------------------------------------
+
+BASE_DIR = Path(__file__).resolve().parent
+
+ESCALATION_LOG = BASE_DIR / "data" / "escalations.jsonl"
+
+logger = logging.getLogger("kural_ai.escalation")
+
+
+# ---------------------------------------------------------------
+# DETECTION PATTERNS
+# ---------------------------------------------------------------
+
 HUMAN_REQUEST_PATTERNS = [
-    r"\bspeak to (a )?(human|person|staff|agent|operator)\b",
-    r"\btalk to (a )?(human|person|staff|agent|operator)\b",
+    r"\bspeak to (a )?(human|person|staff|receptionist|agent)\b",
+    r"\btalk to (a )?(human|person|staff|receptionist|agent)\b",
+    r"\bconnect me to (a )?(human|person|staff)\b",
+    r"\bi want (a )?(human|person|staff)\b",
     r"\breal person\b",
-    r"\bhuman support\b",
+    r"\boperator\b",
     r"\bcustomer support\b",
-    r"\bcontact (the )?(hospital )?(staff|team|reception)\b",
-    r"\bconnect me\b",
-    r"\btransfer me\b",
+    r"\bcall me back\b",
     r"மனிதரிடம் பேச",
-    r"ஒருவரிடம் பேச",
-    r"ஊழியரிடம் பேச",
-    r"நேரடி உதவி",
+    r"மனிதர் வேண்டும்",
     r"மனித உதவி",
-    r"பணியாளரிடம் பேச",
-    r"பேச வேண்டும்",
+    r"ஊழியரிடம் பேச",
+    r"வரவேற்பாளரிடம் பேச",
+    r"நேரடியாக பேச",
+    r"ஆள் வேண்டும்",
 ]
 
-# Phrases indicating dissatisfaction or unresolved issues.
 UNRESOLVED_PATTERNS = [
+    r"\bi don't understand\b",
+    r"\bi do not understand\b",
     r"\bnot helpful\b",
-    r"\bnot working\b",
-    r"\bnot understood\b",
+    r"\bthat is not what i asked\b",
     r"\bwrong answer\b",
-    r"\bnot resolved\b",
-    r"\bstill confused\b",
-    r"\bno answer\b",
+    r"\bplease explain again\b",
+    r"\bi need more help\b",
+    r"\bnot clear\b",
     r"புரியவில்லை",
-    r"பயனில்லை",
-    r"தீர்வு கிடைக்கவில்லை",
-    r"தவறான பதில்",
-    r"இன்னும் புரியவில்லை",
+    r"புரியல",
+    r"மீண்டும் சொல்லுங்கள்",
+    r"உதவியாக இல்லை",
+    r"தெளிவாக இல்லை",
+    r"பதில் புரியவில்லை",
 ]
 
+
+# ---------------------------------------------------------------
+# TEXT ENCODING PROTECTION
+# ---------------------------------------------------------------
+
+def repair_mojibake(text: str) -> str:
+    """
+    Repair common UTF-8 text that was incorrectly decoded
+    as Latin-1 or Windows-1252 before being passed to logging.
+
+    Correct Tamil text is returned unchanged.
+    """
+
+    if not isinstance(text, str):
+        return str(text)
+
+    if not any(marker in text for marker in ("à®", "à¯", "à¤")):
+        return text
+
+    try:
+        repaired = text.encode("latin-1").decode("utf-8")
+
+        if repaired != text:
+            logger.warning("Repaired incorrectly decoded UTF-8 text.")
+
+        return repaired
+
+    except (UnicodeEncodeError, UnicodeDecodeError):
+        return text
+
+
+# ---------------------------------------------------------------
+# PATTERN MATCHING
+# ---------------------------------------------------------------
 
 def _matches_any(text: str, patterns: list[str]) -> bool:
-    """Check whether text matches any supplied regular expression."""
-    normalized = (text or "").strip().lower()
 
-    if not normalized:
+    if not text:
         return False
 
-    return any(
-        re.search(pattern, normalized, flags=re.IGNORECASE)
-        for pattern in patterns
-    )
+    normalized = repair_mojibake(text.strip())
+
+    for pattern in patterns:
+        if re.search(pattern, normalized, re.IGNORECASE):
+            return True
+
+    return False
 
 
 def detect_human_request(text: str) -> bool:
-    """Return True when the patient explicitly requests human support."""
-    return _matches_any(text, HUMAN_REQUEST_PATTERNS)
+
+    return _matches_any(
+        text,
+        HUMAN_REQUEST_PATTERNS,
+    )
 
 
 def detect_unresolved_message(text: str) -> bool:
-    """Return True when the patient indicates that the issue remains unresolved."""
-    return _matches_any(text, UNRESOLVED_PATTERNS)
 
+    return _matches_any(
+        text,
+        UNRESOLVED_PATTERNS,
+    )
+
+
+# ---------------------------------------------------------------
+# ESCALATION DECISION
+# ---------------------------------------------------------------
 
 def should_escalate(
     transcript: str,
-    confidence: float = 1.0,
-    relevance_score: float = 1.0,
-    unresolved_turns: int = 0,
+    confidence: float,
+    relevance_score: float,
+    unresolved_turns: int,
     confidence_threshold: float = 0.50,
     relevance_threshold: float = 0.45,
     max_unresolved_turns: int = 2,
 ) -> dict[str, Any]:
-    """
-    Decide whether a conversation should be escalated.
 
-    Emergency detection is deliberately excluded here.
-    app.py must process emergencies before calling this function.
-    """
-
-    reasons = []
+    reasons: list[str] = []
 
     if detect_human_request(transcript):
         reasons.append("patient_requested_human")
 
-    if detect_unresolved_message(transcript):
-        reasons.append("patient_issue_unresolved")
-
     if confidence < confidence_threshold:
-        reasons.append("low_intent_confidence")
+        reasons.append("low_confidence")
 
     if relevance_score < relevance_threshold:
         reasons.append("low_knowledge_relevance")
@@ -108,100 +154,261 @@ def should_escalate(
     if unresolved_turns >= max_unresolved_turns:
         reasons.append("repeated_unresolved_questions")
 
+    if detect_unresolved_message(transcript):
+        reasons.append("patient_unresolved")
+
     return {
         "should_escalate": bool(reasons),
         "reasons": reasons,
-        "unresolved_turns": unresolved_turns,
     }
 
+
+# ---------------------------------------------------------------
+# STAFF HANDOFF SUMMARY
+# ---------------------------------------------------------------
 
 def create_staff_summary(
     transcript: str,
-    intent: str = "unknown",
+    intent: str,
     matched_category: str | None = None,
-    conversation_history: list[dict[str, str]] | None = None,
+    conversation_history: list[dict[str, Any]] | None = None,
     escalation_reasons: list[str] | None = None,
 ) -> dict[str, Any]:
-    """
-    Prepare a structured handoff summary for hospital support staff.
 
-    This function does not invent patient details.
-    """
-
-    history = conversation_history or []
     reasons = escalation_reasons or []
 
-    return {
-        "summary": (
+    is_emergency = (
+        intent == "emergency"
+        or "emergency_detected" in reasons
+    )
+
+    if is_emergency:
+        summary = "EMERGENCY: Immediate human review required."
+        priority = "emergency"
+
+    else:
+        summary = (
             "Patient requires assistance from hospital support staff. "
-            "Please review the conversation and contact the patient "
-            "through the hospital's approved support channel."
-        ),
-        "latest_patient_message": transcript,
+            "Please review the conversation through the approved "
+            "hospital support process."
+        )
+        priority = "high"
+
+    return {
+        "summary": summary,
+        "latest_patient_message": repair_mojibake(transcript),
         "detected_intent": intent,
         "matched_category": matched_category,
-        "conversation_history": history,
+        "conversation_history": conversation_history or [],
         "escalation_reasons": reasons,
         "status": "pending",
-        "priority": "high" if "patient_requested_human" in reasons else "normal",
+        "priority": priority,
     }
 
 
-def get_escalation_message(language: str = "ta") -> str:
-    """Return a patient-facing escalation message in the requested language."""
+# ---------------------------------------------------------------
+# SAVE ESCALATION CASE
+# ---------------------------------------------------------------
 
-    if (language or "").lower().startswith("ta"):
+def save_escalation_case(
+    transcript: str,
+    intent: str,
+    matched_category: str | None = None,
+    conversation_history: list[dict[str, Any]] | None = None,
+    escalation_reasons: list[str] | None = None,
+) -> dict[str, Any]:
+
+    case_id = f"KURAL-{uuid.uuid4().hex[:10].upper()}"
+
+    reasons = escalation_reasons or []
+
+    try:
+        # Repair text before saving.
+        clean_transcript = repair_mojibake(transcript)
+
+        clean_history = []
+
+        for item in conversation_history or []:
+            clean_item = dict(item)
+
+            if "patient_message" in clean_item:
+                clean_item["patient_message"] = repair_mojibake(
+                    clean_item["patient_message"]
+                )
+
+            clean_history.append(clean_item)
+
+        staff_summary = create_staff_summary(
+            transcript=clean_transcript,
+            intent=intent,
+            matched_category=matched_category,
+            conversation_history=clean_history,
+            escalation_reasons=reasons,
+        )
+
+        record = {
+            "case_id": case_id,
+            "created_at": datetime.now(
+                timezone.utc
+            ).isoformat(),
+            "hospital": "Demo Hospital",
+            "summary": staff_summary["summary"],
+            "latest_patient_message": clean_transcript,
+            "detected_intent": intent,
+            "matched_category": matched_category,
+            "conversation_history": clean_history,
+            "escalation_reasons": reasons,
+            "status": "pending",
+            "priority": staff_summary["priority"],
+        }
+
+        # Create data folder if it does not exist.
+        ESCALATION_LOG.parent.mkdir(
+            parents=True,
+            exist_ok=True,
+        )
+
+        # Append one UTF-8 JSON record per line.
+        with ESCALATION_LOG.open(
+            "a",
+            encoding="utf-8",
+            newline="\n",
+        ) as log_file:
+
+            log_file.write(
+                json.dumps(
+                    record,
+                    ensure_ascii=False,
+                ) + "\n"
+            )
+
+        logger.info(
+            "Escalation case saved: %s (%s)",
+            case_id,
+            staff_summary["priority"],
+        )
+
+        return {
+            "saved": True,
+            "case_id": case_id,
+            "status": "pending",
+            "priority": staff_summary["priority"],
+            "staff_summary": staff_summary,
+        }
+
+    except (OSError, TypeError, ValueError):
+        logger.exception(
+            "Failed to save escalation case %s",
+            case_id,
+        )
+
+        return {
+            "saved": False,
+            "case_id": case_id,
+            "status": "pending",
+            "priority": (
+                "emergency"
+                if intent == "emergency"
+                else "high"
+            ),
+            "error": "Could not save escalation record.",
+        }
+
+
+# ---------------------------------------------------------------
+# ESCALATION MESSAGES
+# ---------------------------------------------------------------
+
+def get_escalation_message(language: str = "en") -> str:
+
+    if language == "ta":
         return (
-            "உங்கள் கேள்விக்கு உதவ மருத்துவமனை பணியாளரின் "
-            "உதவியைப் பெற ஏற்பாடு செய்ய வேண்டும். "
-            "தயவுசெய்து மருத்துவமனையின் உதவி மையத்தைத் தொடர்பு கொள்ளுங்கள்."
+            "உங்கள் கோரிக்கை பதிவு செய்யப்பட்டுள்ளது. "
+            "மருத்துவமனை பணியாளர்களின் உதவி தேவைப்படுகிறது. "
+            "தயவுசெய்து மருத்துவமனை வரவேற்பு மையத்தைத் தொடர்புகொள்ளவும்."
         )
 
     return (
-        "Your question requires assistance from hospital support staff. "
-        "Please contact the hospital help desk for further assistance."
+        "Your request has been recorded. "
+        "Hospital staff assistance is required. "
+        "Please contact the hospital reception desk."
     )
 
 
+# ---------------------------------------------------------------
+# RESET ESCALATION STATE
+# ---------------------------------------------------------------
+
 def reset_escalation_state() -> dict[str, Any]:
-    """Create a fresh escalation state for a new conversation."""
 
     return {
         "unresolved_turns": 0,
         "escalation_requested": False,
         "escalation_status": "not_required",
         "escalation_reasons": [],
+        "case_id": None,
+        "escalation_log_saved": False,
     }
 
 
+# ---------------------------------------------------------------
+# UPDATE ESCALATION STATE
+# ---------------------------------------------------------------
+
 def update_escalation_state(
-    state: dict[str, Any] | None,
+    state: dict[str, Any],
     transcript: str,
     confidence: float = 1.0,
     relevance_score: float = 1.0,
+    intent: str = "general_query",
+    matched_category: str | None = None,
+    conversation_history: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Update unresolved-turn tracking for one conversation."""
-
-    current_state = dict(state or reset_escalation_state())
 
     if detect_unresolved_message(transcript):
-        current_state["unresolved_turns"] = (
-            current_state.get("unresolved_turns", 0) + 1
+        state["unresolved_turns"] = (
+            state.get("unresolved_turns", 0) + 1
         )
+
     else:
-        current_state["unresolved_turns"] = 0
+        state["unresolved_turns"] = 0
 
     decision = should_escalate(
         transcript=transcript,
         confidence=confidence,
         relevance_score=relevance_score,
-        unresolved_turns=current_state["unresolved_turns"],
+        unresolved_turns=state["unresolved_turns"],
     )
 
-    current_state["escalation_requested"] = decision["should_escalate"]
-    current_state["escalation_reasons"] = decision["reasons"]
+    if intent == "emergency":
+        decision["should_escalate"] = True
+
+        if "emergency_detected" not in decision["reasons"]:
+            decision["reasons"].append("emergency_detected")
 
     if decision["should_escalate"]:
-        current_state["escalation_status"] = "pending"
 
-    return current_state
+        state["escalation_requested"] = True
+        state["escalation_status"] = "pending"
+        state["escalation_reasons"] = decision["reasons"]
+
+        if not state.get("case_id"):
+
+            saved_case = save_escalation_case(
+                transcript=transcript,
+                intent=intent,
+                matched_category=matched_category,
+                conversation_history=conversation_history,
+                escalation_reasons=decision["reasons"],
+            )
+
+            state["case_id"] = saved_case["case_id"]
+            state["escalation_log_saved"] = saved_case["saved"]
+
+    else:
+
+        state["escalation_requested"] = False
+        state["escalation_status"] = "not_required"
+        state["escalation_reasons"] = []
+
+    return state
